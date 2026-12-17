@@ -12,6 +12,7 @@ import {
   experienceKeySchema,
   experiencePresentationSchema,
   hostActionSchema,
+  roomHostActionSchema,
 } from '../experience/manifest.js';
 import { DEFAULT_LOCALE, localeSchema } from '../locale.js';
 import {
@@ -59,9 +60,16 @@ export const experienceListResponseSchema = z.object({
     z.object({
       key: experienceKeySchema,
       name: z.string(),
-      description: z.string().optional(),
+      /** Keys of the manifest `catalog`, never text: the Admin resolves them with the experience catalogs. */
+      titleKey: experienceCatalogSchema.shape.title,
+      descriptionKey: experienceCatalogSchema.shape.description,
       /** Locales the experience supports (manifest `locales`); the Admin offers only these for the room. */
       locales: z.array(localeSchema).min(1),
+      /**
+       * Players the game takes (manifest `catalog.players`). With a fixed number (`min` equal to `max`) the Admin asks
+       * for no participant limit and creates the room with that number.
+       */
+      players: experienceCatalogSchema.shape.players,
       /** How the game is played (ADR-0008) and the creator's screen (ADR-0008). */
       presentation: experiencePresentationSchema,
       /** Host actions for the room settings (ADR-0008); empty when the game declares none. */
@@ -72,6 +80,16 @@ export const experienceListResponseSchema = z.object({
 });
 export type ExperienceListResponse = z.infer<typeof experienceListResponseSchema>;
 export type ExperienceSummary = ExperienceListResponse['experiences'][number];
+
+/**
+ * The host actions of one room (`GET /api/v1/admin/rooms/:roomId/host-actions`, ADR-0020): the game's `hostActions`,
+ * each with a choice carrying the options of this room's configuration. An action with a choice and no options is
+ * left out.
+ */
+export const roomHostActionsResponseSchema = z.object({
+  hostActions: z.array(roomHostActionSchema),
+});
+export type RoomHostActionsResponse = z.infer<typeof roomHostActionsResponseSchema>;
 
 // Rooms in the administrative API (docs/domain-model.md §3.2). Routes under /api/v1/admin/rooms.
 

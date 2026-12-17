@@ -18,6 +18,7 @@ import {
 } from '@vuoo/i18n';
 import { catalogs as stacklesCatalogs } from '@vuoo/stackles/locales';
 import { catalogs as typeshotCatalogs } from '@vuoo/typeshot/locales';
+import { catalogs as tictaccrazyCatalogs } from '@vuoo/tictaccrazy/locales';
 import jsQR from 'jsqr';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,6 +41,7 @@ export function createE2eTranslator(locale: Locale): Translator {
     ...platformCatalog(target, NAMESPACES),
     ...typeshotCatalogs[target],
     ...stacklesCatalogs[target],
+    ...tictaccrazyCatalogs[target],
   });
   return createTranslator<string>(locale, {
     'en-GB': catalogFor('en-GB'),
@@ -263,12 +265,24 @@ export async function openRoomAsAdmin(
   name: string,
   t: Translator,
   experience: string = GAME,
+  /** Fills the game's own settings in the creation form, after the room fields. */
+  configure?: (page: Page) => Promise<void>,
 ) {
   await signInAsAdmin(page, t);
   await page.goto(`/rooms/new?experience=${experience}`);
   await page.getByLabel(t('admin.createRoom.name.label')).fill(name);
-  await page.getByLabel(t('admin.createRoom.maxParticipants.label')).fill('20');
+  // A game for an exact number of players asks for no limit: its rooms take that number.
+  await expect(page.getByLabel(t('admin.createRoom.experience.label'))).toHaveValue(experience);
+  const limit = page.getByLabel(t('admin.createRoom.maxParticipants.label'));
+  if (await limit.isVisible()) await limit.fill('20');
   await page.getByLabel(t('admin.createRoom.locale.label')).selectOption(ROOM_LOCALE);
+  // The game's settings load after the form, then its editors, each filling its field as it mounts.
+  const settings = page.getByRole('group', { name: t('admin.createRoom.config.legend') });
+  await expect(settings.getByText(t('common.status.loading'))).toHaveCount(0);
+  for (const editor of await settings.locator('[data-testid^="config-editor-"]').all()) {
+    await expect(editor.locator(':scope > *').first()).toBeAttached();
+  }
+  await configure?.(page);
   await page.getByRole('button', { name: t('admin.createRoom.submit') }).click();
   await expect(page.getByTestId('creator-screen')).toBeVisible();
   await openSettings(page, name, t, experience);

@@ -10,12 +10,16 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@vuoo/bandeja": "workspace:*",
     "@vuoo/contracts": "workspace:*",
     "@vuoo/experience-sdk": "workspace:*",
+    "@vuoo/firewater": "workspace:*",
     "@vuoo/i18n": "workspace:*",
     "@vuoo/realtime-client": "workspace:*",
     "@vuoo/stackles": "workspace:*",
+    "@vuoo/superautorama": "workspace:*",
     "@vuoo/typeshot": "workspace:*",
+    "@vuoo/tictaccrazy": "workspace:*",
     "@vuoo/ui": "workspace:*",
     "react": "19.3.1",
     "react-dom": "19.3.1",

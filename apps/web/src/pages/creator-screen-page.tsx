@@ -9,11 +9,15 @@ import { ApiError, describeApiError } from '../api.js';
 import { useAuth } from '../auth.js';
 import { ExperienceView } from '../experience-view.js';
 import { FullscreenToggle } from '../fullscreen.js';
+import { useRoomHostActions } from '../host-actions.js';
 import { useT } from '../i18n.js';
+import { useAwake } from '../use-awake.js';
+import { HostControls } from './host-controls.js';
 
 // The creator's screen (ADR-0008): what the game declares in `presentation.creator`. TypeShot declares its big screen,
-// which only watches; it runs here, over the creator's own connection, so no pairing code is needed. The room
-// controls are in the settings of the room list, not on this screen.
+// which only watches; it runs here, over the creator's own connection, so no pairing code is needed. Under "back",
+// the platform offers the game's host actions on that connection (ADR-0019), with this room's options (ADR-0020); the
+// other room controls are in the settings of the room list.
 
 const joinUrlFor = (publicCode: string) => `${window.location.origin}/?code=${publicCode}`;
 
@@ -67,7 +71,13 @@ export function CreatorScreenPage() {
     );
   }
   return (
-    <CreatorScreen roomId={room.id} back={back} screen={creatorScreenOf(experience.presentation)} />
+    <CreatorScreen
+      roomId={room.id}
+      back={back}
+      screen={creatorScreenOf(experience.presentation)}
+      experienceKey={experience.key}
+      hasActions={experience.hostActions.length > 0}
+    />
   );
 }
 
@@ -75,15 +85,22 @@ function CreatorScreen({
   roomId,
   back,
   screen,
+  experienceKey,
+  hasActions,
 }: {
   roomId: string;
   back: string;
   screen: 'display' | 'controller';
+  experienceKey: string;
+  /** The game declares host actions; their options depend on the room, so they are loaded for it. */
+  hasActions: boolean;
 }) {
   const { api, handleError } = useAuth();
   const t = useT();
+  const actions = useRoomHostActions(roomId, hasActions && screen === 'display');
   const [session, setSession] = useState<AdminSession | null>(null);
   const [failed, setFailed] = useState(false);
+  const awake = useAwake();
 
   useEffect(() => {
     const created = createAdminSession({
@@ -113,13 +130,24 @@ function CreatorScreen({
   return (
     <main className="fixed inset-0 bg-background text-foreground" data-testid="creator-screen">
       {session && <Screen session={session} screen={screen} onError={onError} failed={failed} />}
-      <Link
-        to={back}
-        aria-label={t('admin.screen.back')}
-        className="absolute top-2 left-2 z-10 rounded-full bg-black/40 px-3 py-1 text-sm text-white opacity-40 hover:opacity-100 focus-visible:opacity-100"
-      >
-        ←
-      </Link>
+      <div className="absolute top-2 left-2 z-10 flex flex-col items-start gap-2">
+        <Link
+          to={back}
+          aria-label={t('admin.screen.back')}
+          className={`rounded-full bg-black/50 px-3 py-1 text-sm text-white transition-opacity duration-500 hover:opacity-100 focus-visible:opacity-100 ${awake ? 'opacity-100' : 'opacity-40'}`}
+        >
+          ←
+        </Link>
+        {/* The phone in host mode draws its own host controls (`context.viewer.isHost`). */}
+        {session && screen === 'display' && (
+          <HostControls
+            client={session.client}
+            experienceKey={experienceKey}
+            actions={actions}
+            awake={awake}
+          />
+        )}
+      </div>
       <FullscreenToggle
         enterLabel={t('admin.screen.fullscreen.enter')}
         exitLabel={t('admin.screen.fullscreen.exit')}

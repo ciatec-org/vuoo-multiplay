@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
+import { CONFIG_EDITOR_META_KEY } from './config-editor-name.js';
 import { describeExperienceConfig, validateExperienceConfig } from './configuration.js';
 import {
   defineExperience,
@@ -9,8 +10,9 @@ import {
   type ExperienceDefinition,
 } from './definition.js';
 import { ExperienceError } from './errors.js';
+import { roomHostActions } from './host-actions.js';
 import { createExperienceRegistry, ExperienceDefinitionError } from './registry.js';
-import { runExperienceConformance, testCatalog } from './testing/index.js';
+import { missingConfigEditors, runExperienceConformance, testCatalog } from './testing/index.js';
 import type { Experience, ExperienceCommand, ExperienceContext } from './types.js';
 
 const configurationSchema = z.strictObject({
@@ -95,9 +97,9 @@ describe('validateExperienceDefinition', () => {
       ok: false,
       code: 'UNSUPPORTED_SDK_VERSION',
       declared: '2.0',
-      supported: '1.5',
+      supported: '1.9',
     });
-    const newerMinor = { ...fixture, manifest: { ...fixture.manifest, sdkVersion: '1.6' } };
+    const newerMinor = { ...fixture, manifest: { ...fixture.manifest, sdkVersion: '1.10' } };
     expect(validateExperienceDefinition(newerMinor)).toMatchObject({
       code: 'UNSUPPORTED_SDK_VERSION',
     });
@@ -123,6 +125,148 @@ describe('host actions of the room settings (ADR-0008)', () => {
       code: 'INVALID_MANIFEST',
       fields: ['manifest.hostActions.0.command'],
     });
+  });
+});
+
+describe('host actions with a choice (ADR-0020)', () => {
+  /** A host action choosing a round: one option per round of the room's configuration. */
+  const withChoice = (
+    overrides: {
+      payload?: z.ZodType;
+      options?: (config: { rounds: number }) => Record<string, unknown>;
+      noOptions?: boolean;
+    } = {},
+  ) =>
+    defineExperience({
+      ...fixture,
+      manifest: {
+        ...fixture.manifest,
+        hostActions: [
+          { command: 'fixture.round.skip', label: 'fixture.admin.skip' },
+          {
+            command: 'fixture.round.play',
+            label: 'fixture.admin.play',
+            // The public state's `round` holds the round in effect, which the list shows.
+            choice: { label: 'fixture.admin.round', current: 'round' },
+          },
+        ],
+      },
+      commands: {
+        ...fixture.commands,
+        'fixture.round.play': {
+          actors: ['host'],
+          payload: overrides.payload ?? z.strictObject({ choice: z.string().regex(/^\d+$/) }),
+        },
+      },
+      ...(overrides.noOptions
+        ? {}
+        : {
+            // A test may give options of the wrong shape on purpose: the SDK must refuse them.
+            hostActionOptions: (overrides.options ??
+              ((config: { rounds: number }) => ({
+                'fixture.round.play': Array.from({ length: config.rounds }, (_, index) => ({
+                  value: String(index + 1),
+                  label: 'fixture.admin.roundNumber',
+                  params: { number: index + 1 },
+                })),
+              }))) as ExperienceDefinition<{ rounds: number }>['hostActionOptions'],
+          }),
+    }) as unknown as ExperienceDefinition;
+
+  it('accepts an action whose options for the default configuration the command accepts', () => {
+    expect(validateExperienceDefinition(withChoice())).toEqual({ ok: true });
+  });
+
+  it('refuses an action with a choice and no options, or options the command would refuse', () => {
+    const refused = {
+      ok: false,
+      code: 'INVALID_MANIFEST',
+      fields: ['manifest.hostActions.1.choice'],
+    };
+    expect(validateExperienceDefinition(withChoice({ noOptions: true }))).toEqual(refused);
+    expect(
+      validateExperienceDefinition(
+        withChoice({ payload: z.strictObject({ choice: z.enum(['x']) }) }),
+      ),
+    ).toEqual(refused);
+    expect(
+      validateExperienceDefinition(
+        withChoice({
+          options: () => ({ 'fixture.round.play': [{ value: '1', label: 'other.round' }] }),
+        }),
+      ),
+    ).toEqual(refused);
+    expect(
+      validateExperienceDefinition(
+        withChoice({
+          options: () => {
+            throw new Error('broken');
+          },
+        }),
+      ),
+    ).toEqual(refused);
+  });
+
+  it('refuses a choice label outside the experience namespace', () => {
+    const definition = withChoice();
+    const outside = {
+      ...definition,
+      manifest: {
+        ...definition.manifest,
+        hostActions: [
+          {
+            command: 'fixture.round.play',
+            label: 'fixture.admin.play',
+            choice: { label: 'x.round' },
+          },
+        ],
+      },
+    };
+    expect(validateExperienceDefinition(outside)).toMatchObject({
+      ok: false,
+      code: 'INVALID_MANIFEST',
+    });
+  });
+
+  it('gives a room its own options, and leaves out an action without any', () => {
+    const definition = withChoice();
+    const actions = roomHostActions(definition, { rounds: 2 });
+    expect(actions.map((action) => action.command)).toEqual([
+      'fixture.round.skip',
+      'fixture.round.play',
+    ]);
+    expect(actions[0]).not.toHaveProperty('options');
+    expect(actions[1]?.choice).toEqual({ label: 'fixture.admin.round', current: 'round' });
+    expect(actions[1]?.options).toEqual([
+      { value: '1', label: 'fixture.admin.roundNumber', params: { number: 1 } },
+      { value: '2', label: 'fixture.admin.roundNumber', params: { number: 2 } },
+    ]);
+    const none = withChoice({ options: () => ({ 'fixture.round.play': [] }) });
+    expect(roomHostActions(none, { rounds: 2 }).map((action) => action.command)).toEqual([
+      'fixture.round.skip',
+    ]);
+    const broken = withChoice({ options: () => ({ 'fixture.round.play': 'all' }) });
+    expect(roomHostActions(broken, { rounds: 2 }).map((action) => action.command)).toEqual([
+      'fixture.round.skip',
+    ]);
+  });
+
+  it('gives the options of the room’s configuration as the schema parses it, defaults included', () => {
+    const actions = roomHostActions(withChoice(), {});
+    expect(actions[1]?.options?.map((option) => option.value)).toEqual(['1', '2', '3']);
+  });
+
+  it('offers no action for a stored configuration the schema refuses, without calling the game', () => {
+    let called = false;
+    const definition = withChoice({
+      options: () => {
+        called = true;
+        return { 'fixture.round.play': [{ value: '1', label: 'fixture.admin.roundNumber' }] };
+      },
+    });
+    expect(roomHostActions(definition, { rounds: 0 })).toEqual([]);
+    expect(roomHostActions(definition, { rounds: 2, retired: true })).toEqual([]);
+    expect(called).toBe(false);
   });
 });
 
@@ -374,6 +518,47 @@ describe('describeExperienceConfig (ADR-0009)', () => {
   it('does not fail with a type that has no JSON Schema representation', () => {
     const definition = { ...fixture, configurationSchema: z.object({ when: z.date() }) };
     expect(describeExperienceConfig(definition)).toMatchObject({ properties: { when: {} } });
+  });
+
+  it('carries the field editor marker (ADR-0017)', () => {
+    const definition = {
+      ...fixture,
+      configurationSchema: z.object({
+        path: z.array(z.number()).meta({ [CONFIG_EDITOR_META_KEY]: 'path' }),
+      }),
+    };
+    expect(describeExperienceConfig(definition)).toMatchObject({
+      properties: { path: { type: 'array', 'x-vuoo-editor': 'path' } },
+    });
+  });
+});
+
+describe('missingConfigEditors (ADR-0017)', () => {
+  const mount = () => () => undefined;
+  const withEditors = (names: unknown[]) => ({
+    ...fixture,
+    configurationSchema: z.object(
+      Object.fromEntries(
+        names.map((name, index) => [
+          `field${index}`,
+          z.unknown().meta({ [CONFIG_EDITOR_META_KEY]: name }),
+        ]),
+      ),
+    ),
+  });
+
+  it('is empty when every named editor is exported, or when no field names one', () => {
+    expect(missingConfigEditors(withEditors(['track']), { editors: { track: mount } })).toEqual([]);
+    expect(missingConfigEditors(fixture, { editors: {} })).toEqual([]);
+  });
+
+  it('lists the editors the module does not export and the invalid names', () => {
+    const definition = withEditors(['track', 'grid', 'two words', 'toString']);
+    expect(missingConfigEditors(definition, { editors: { track: mount } })).toEqual([
+      'grid',
+      'two words',
+      'toString',
+    ]);
   });
 });
 

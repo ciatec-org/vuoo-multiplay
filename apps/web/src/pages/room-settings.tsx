@@ -1,10 +1,9 @@
 import type {
   ExperienceSummary,
-  HostAction,
+  RoomHostAction,
   RoomJoinLinkResponse,
   RoomSummary,
 } from '@vuoo/contracts';
-import { createTranslator } from '@vuoo/i18n';
 import { realtimeUrl } from '@vuoo/realtime-client';
 import { Alert, AlertDescription, Button, ConfirmDialog, Label } from '@vuoo/ui';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -12,9 +11,15 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { createAdminSession, type AdminSession } from '../admin-session.js';
 import { ApiError, describeApiError } from '../api.js';
 import { useAuth } from '../auth.js';
-import { loadExperienceCatalogs, type ExperienceCatalogUi } from '../experience-catalogs.js';
-import { useT, useUiLocale } from '../i18n.js';
+import {
+  runHostAction,
+  useCurrentChoices,
+  useGameLabel,
+  useRoomHostActions,
+} from '../host-actions.js';
+import { useT } from '../i18n.js';
 import { ROOM_ACTION_COPY } from '../room-actions.js';
+import { HostActionChoice } from './host-action-choice.js';
 import { JoinPanel } from './join-panel.js';
 import { PairingPanel } from './pairing-panel.js';
 
@@ -22,7 +27,10 @@ import { PairingPanel } from './pairing-panel.js';
 // page: visibility, the join link and QR Code, pairing another screen, the game's host actions, restart and close.
 // Closing ends the room for good: it is closed and archived in one step, and disappears from every list.
 
-type Confirming = { kind: 'restart' } | { kind: 'close' } | { kind: 'action'; action: HostAction };
+type Confirming =
+  | { kind: 'restart' }
+  | { kind: 'close' }
+  | { kind: 'action'; action: RoomHostAction; choice?: string };
 
 interface RoomSettingsProps {
   room: RoomSummary;
@@ -36,7 +44,6 @@ interface RoomSettingsProps {
 export function RoomSettings({ room, experience, onClose, onChanged }: RoomSettingsProps) {
   const { api, handleError } = useAuth();
   const t = useT();
-  const { locale } = useUiLocale();
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const [link, setLink] = useState<RoomJoinLinkResponse | null>(null);
@@ -45,9 +52,12 @@ export function RoomSettings({ room, experience, onClose, onChanged }: RoomSetti
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [gameText, setGameText] = useState<ExperienceCatalogUi | undefined>();
   const [host, setHost] = useState<AdminSession | null>(null);
-  const actions = experience?.hostActions ?? [];
+  // The room's own host actions: a list's options come from its configuration (ADR-0020).
+  const actions = useRoomHostActions(room.id, (experience?.hostActions.length ?? 0) > 0);
+  const gameLabel = useGameLabel(room.experienceKey, actions.length > 0);
+  // The option in effect of a list, such as the level being played, from the host connection's public state.
+  const current = useCurrentChoices(host?.client ?? null, actions);
 
   useEffect(() => {
     dialog.current?.showModal();
@@ -62,10 +72,6 @@ export function RoomSettings({ room, experience, onClose, onChanged }: RoomSetti
   // The game's host actions travel on a host connection, like any host command (deduplication, limits, ADR-0008).
   useEffect(() => {
     if (actions.length === 0) return undefined;
-    let active = true;
-    void loadExperienceCatalogs([room.experienceKey]).then((loaded) => {
-      if (active) setGameText(loaded[room.experienceKey]);
-    });
     const session = createAdminSession({
       url: realtimeUrl(window.location, import.meta.env.VITE_REALTIME_URL as string | undefined),
       fetchCredential: () => api.issueRealtimeCredential(room.id),
@@ -74,13 +80,9 @@ export function RoomSettings({ room, experience, onClose, onChanged }: RoomSetti
     session.start();
     setHost(session);
     return () => {
-      active = false;
       session.stop();
     };
-  }, [actions.length, api, room.id, room.experienceKey]);
-
-  const gameT = gameText ? createTranslator(locale, gameText.catalogs) : undefined;
-  const gameLabel = (key: string) => (gameT?.has(key) ? gameT(key) : key);
+  }, [actions.length, api, room.id]);
 
   async function run(work: () => Promise<void>) {
     setBusy(true);
@@ -103,6 +105,15 @@ export function RoomSettings({ room, experience, onClose, onChanged }: RoomSetti
       onChanged();
     });
 
+  const runAction = (action: RoomHostAction, choice?: string) => {
+    const option = action.options?.find((entry) => entry.value === choice);
+    void run(async () => {
+      if (!host) throw new ApiError(0, 'NETWORK_ERROR');
+      await runHostAction(host.client, action.command, choice);
+      setNotice(option ? gameLabel(option.label, option.params) : gameLabel(action.label));
+    });
+  };
+
   const confirm = () => {
     if (!confirming) return;
     if (confirming.kind === 'restart') {
@@ -118,24 +129,24 @@ export function RoomSettings({ room, experience, onClose, onChanged }: RoomSetti
         onClose();
       });
     } else {
-      const { action } = confirming;
-      void run(async () => {
-        const session = host?.client.createUiSession();
-        const result = session ? await session.context.sendCommand(action.command, {}) : null;
-        session?.close();
-        if (!result?.ok) throw new ApiError(0, 'NETWORK_ERROR');
-        setNotice(gameLabel(action.label));
-      });
+      runAction(confirming.action, confirming.choice);
     }
   };
 
+  // A choice without its own confirmation copy names the chosen option.
+  const chosen =
+    confirming?.kind === 'action'
+      ? confirming.action.options?.find((option) => option.value === confirming.choice)
+      : undefined;
   const confirmCopy =
     confirming?.kind === 'action'
       ? {
           title: gameLabel(confirming.action.confirm?.title ?? confirming.action.label),
           description: confirming.action.confirm
             ? gameLabel(confirming.action.confirm.description)
-            : undefined,
+            : chosen
+              ? gameLabel(chosen.label, chosen.params)
+              : undefined,
           label: gameLabel(confirming.action.confirm?.action ?? confirming.action.label),
         }
       : confirming
@@ -202,18 +213,34 @@ export function RoomSettings({ room, experience, onClose, onChanged }: RoomSetti
         {experience?.presentation.display !== 'none' && <PairingPanel roomId={room.id} />}
 
         <div className="flex flex-wrap gap-2 border-t border-border pt-4">
-          {actions.map((action) => (
-            <Button
-              key={action.command}
-              variant="outline"
-              disabled={busy || host === null}
-              onClick={() => {
-                setConfirming({ kind: 'action', action });
-              }}
-            >
-              {gameLabel(action.label)}
-            </Button>
-          ))}
+          {actions.map((action) =>
+            action.options ? (
+              <HostActionChoice
+                key={action.command}
+                action={action}
+                label={gameLabel}
+                current={current[action.command]}
+                disabled={busy || host === null}
+                variant="outline"
+                onRun={(choice) => {
+                  // A setting picked in an immediate list applies at once, unless the game asks to confirm it.
+                  if (action.choice?.immediate && !action.confirm) runAction(action, choice);
+                  else setConfirming({ kind: 'action', action, choice });
+                }}
+              />
+            ) : (
+              <Button
+                key={action.command}
+                variant="outline"
+                disabled={busy || host === null}
+                onClick={() => {
+                  setConfirming({ kind: 'action', action });
+                }}
+              >
+                {gameLabel(action.label)}
+              </Button>
+            ),
+          )}
           <Button
             variant="outline"
             disabled={busy}

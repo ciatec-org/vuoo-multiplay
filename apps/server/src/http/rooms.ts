@@ -3,12 +3,17 @@ import {
   idSchema,
   type ExperienceListResponse,
   type RoomJoinLinkResponse,
+  type RoomHostActionsResponse,
   type RoomListResponse,
   type RoomSummary,
   updateRoomRequestSchema,
 } from '@vuoo/contracts';
 import type { RoomId } from '@vuoo/domain';
-import { describeExperienceConfig, type ExperienceRegistry } from '@vuoo/experience-sdk';
+import {
+  describeExperienceConfig,
+  roomHostActions,
+  type ExperienceRegistry,
+} from '@vuoo/experience-sdk';
 import type { FastifyInstance } from 'fastify';
 
 import { buildJoinUrl } from '../application/join-link.js';
@@ -47,13 +52,15 @@ export function registerRoomRoutes(scope: FastifyInstance, deps: RoomRouteDepend
       experiences: deps.experiences.keys().flatMap((key) => {
         const definition = deps.experiences.get(key);
         if (!definition) return [];
-        const { name, description, locales, presentation, hostActions } = definition.manifest;
+        const { name, locales, catalog, presentation, hostActions } = definition.manifest;
         return [
           {
             key,
             name,
-            ...(description ? { description } : {}),
+            titleKey: catalog.title,
+            descriptionKey: catalog.description,
             locales,
+            players: catalog.players,
             presentation,
             hostActions: hostActions ?? [],
             configurationSchema: describeExperienceConfig(definition),
@@ -97,6 +104,23 @@ export function registerRoomRoutes(scope: FastifyInstance, deps: RoomRouteDepend
     const result = await deps.rooms.getRoom(getSessionUser(request).id, roomId.data as RoomId);
     if (!result.ok) return sendError(reply, 404, result.code);
     return reply.send(toRoomSummary(result.room));
+  });
+
+  /**
+   * The game's host actions for this room (ADR-0020): an action with a choice carries the options of the room's own
+   * configuration, which the game derives on the server. Only the owner sees them, like the room.
+   */
+  scope.get<RoomParams>('/rooms/:roomId/host-actions', async (request, reply) => {
+    const roomId = idSchema.safeParse(request.params.roomId);
+    if (!roomId.success) return sendError(reply, 404, 'ROOM_NOT_FOUND');
+
+    const result = await deps.rooms.getRoom(getSessionUser(request).id, roomId.data as RoomId);
+    if (!result.ok) return sendError(reply, 404, result.code);
+    const definition = deps.experiences.get(result.room.experienceKey);
+    const body: RoomHostActionsResponse = {
+      hostActions: definition ? roomHostActions(definition, result.room.experienceConfig) : [],
+    };
+    return reply.send(body);
   });
 
   /** The owner makes the room public or private; nothing else about a room is editable (ADR-0006). */

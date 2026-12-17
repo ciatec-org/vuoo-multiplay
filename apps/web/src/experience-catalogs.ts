@@ -26,6 +26,34 @@ export const experienceCatalogs: Readonly<Record<string, () => Promise<Experienc
     ]);
     return { catalogs, iconUrl: icon.default };
   },
+  'vuoo.tictaccrazy': async () => {
+    const [{ catalogs }, icon] = await Promise.all([
+      import('@vuoo/tictaccrazy/locales'),
+      import('@vuoo/tictaccrazy/assets/icon.svg?url'),
+    ]);
+    return { catalogs, iconUrl: icon.default };
+  },
+  'vuoo.superautorama': async () => {
+    const [{ catalogs }, icon] = await Promise.all([
+      import('@vuoo/superautorama/locales'),
+      import('@vuoo/superautorama/assets/icon.svg?url'),
+    ]);
+    return { catalogs, iconUrl: icon.default };
+  },
+  'vuoo.bandeja': async () => {
+    const [{ catalogs }, icon] = await Promise.all([
+      import('@vuoo/bandeja/locales'),
+      import('@vuoo/bandeja/assets/icon.svg?url'),
+    ]);
+    return { catalogs, iconUrl: icon.default };
+  },
+  'vuoo.firewater': async () => {
+    const [{ catalogs }, icon] = await Promise.all([
+      import('@vuoo/firewater/locales'),
+      import('@vuoo/firewater/assets/icon.svg?url'),
+    ]);
+    return { catalogs, iconUrl: icon.default };
+  },
 };
 
 export interface ExperienceCard {
@@ -35,11 +63,11 @@ export interface ExperienceCard {
 }
 
 /**
- * Title, description and icon of a catalog item in the UI locale. Without an entry in the registry (or while
+ * Title, description and icon of an experience in the UI locale. Without an entry in the registry (or while
  * it loads) the card shows the proper noun from the server and no description.
  */
 export function describeExperience(
-  experience: CatalogExperience,
+  experience: Pick<CatalogExperience, 'name' | 'titleKey' | 'descriptionKey'>,
   ui: ExperienceCatalogUi | undefined,
   locale: Locale,
 ): ExperienceCard {
